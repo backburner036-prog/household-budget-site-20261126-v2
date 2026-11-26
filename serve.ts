@@ -1,51 +1,49 @@
-// Server statis kecil untuk pengembangan lokal (Node 22, standard library only).
-// Menyajikan app/ di http://127.0.0.1:8123 — `node serve.ts [--port N]`.
-import { createReadStream, statSync } from 'node:fs';
+// Server statis lokal untuk menguji Rumah Tangga Hemat.
+// Menyajikan app/ di http://localhost:8080 (atau --port lain).
+// Node 22+, stdlib saja.
 import { createServer } from 'node:http';
-import { extname, join, normalize, resolve, sep } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { extname, join, normalize, resolve } from 'node:path';
+import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = resolve(fileURLToPath(new URL('./app', import.meta.url)));
-const portArg = process.argv.indexOf('--port');
-const port = Number(portArg >= 0 ? process.argv[portArg + 1] : 8123) || 8123;
+const ROOT = dirname(fileURLToPath(import.meta.url));
+const APP_DIR = resolve(join(ROOT, 'app'));
 
-const MIME = {
+const TIPE: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
+  '.svg': 'image/svg+xml'
 };
 
-createServer((req, res) => {
-  const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-  let pathname = decodeURIComponent(url.pathname);
-  if (pathname.endsWith('/')) pathname += 'index.html';
-  const file = resolve(join(root, normalize(pathname)));
-  if (file !== root && !file.startsWith(root + sep)) {
-    res.writeHead(403).end('forbidden');
-    return;
-  }
-  let size;
-  try {
-    const st = statSync(file);
-    if (!st.isFile()) throw new Error('not a file');
-    size = st.size;
-  } catch {
-    res.writeHead(404).end('not found');
+let port = 8080;
+const argPort = process.argv.indexOf('--port');
+if (argPort >= 0 && process.argv[argPort + 1]) {
+  port = Number(process.argv[argPort + 1]) || 8080;
+}
+
+const server = createServer((req, res) => {
+  const jalur = decodeURIComponent((req.url || '/').split('?')[0]);
+  const rel = normalize(jalur === '/' ? 'index.html' : jalur.replace(/^\//, ''));
+  const file = join(APP_DIR, rel);
+  if (!file.startsWith(APP_DIR) || !existsSync(file) || !statSync(file).isFile()) {
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('404 tidak ditemukan');
     return;
   }
   res.writeHead(200, {
-    'content-type': MIME[extname(file).toLowerCase()] ?? 'application/octet-stream',
-    'content-length': size,
-    'cache-control': 'no-store',
+    'content-type': TIPE[extname(file)] || 'application/octet-stream',
+    'cache-control': 'no-store'
   });
-  if (req.method === 'HEAD') {
-    res.end();
-    return;
-  }
-  createReadStream(file).pipe(res);
-}).listen(port, '127.0.0.1', () => console.log(`app/ di http://127.0.0.1:${port}`));
+  res.end(readFileSync(file));
+});
+
+server.listen(port, '127.0.0.1', () => {
+  console.log('Rumah Tangga Hemat tersaji di http://127.0.0.1:' + port);
+});

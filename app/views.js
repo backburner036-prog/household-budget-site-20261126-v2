@@ -1,298 +1,260 @@
-// Render halaman dari state. Setiap fungsi mengembalikan string HTML;
-// semua angka dihitung di sini dari data.js + perubahan pengguna.
-import { CATEGORIES, RULE, TARGET_SAVE_RATE, TIPS, categoryName, fmtPct, fmtRp } from './data.js';
+// Render halaman Rumah Tangga Hemat — tiap fungsi mengembalikan string HTML
+// untuk satu rute. Semua angka diambil dari RTH_STATE (main.js).
+'use strict';
 
-/** Ringkasan angka dari state: pemasukan, pengeluaran, sisa, kelompok 50/30/20. */
-export function summarize(state) {
-  const income = state.income.reduce((sum, row) => sum + row.amount, 0);
-  let expenses = 0;
-  const groups = { kebutuhan: 0, keinginan: 0 };
-  for (const cat of CATEGORIES) {
-    const value = state.expenses[cat.id] || 0;
-    expenses += value;
-    groups[cat.group] += value;
-  }
-  const remaining = income - expenses;
-  return {
-    income,
-    expenses,
-    remaining,
-    groups,
-    saveRate: income > 0 ? remaining / income : 0,
-    saveTarget: Math.round(income * TARGET_SAVE_RATE),
-  };
+/* ---------- pembantu tampilan ---------- */
+
+// Format angka menjadi "Rp 12.500.000".
+function rupiah(nilai) {
+  return 'Rp ' + Math.round(nilai).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
 }
 
-function statusPill(sum) {
-  const gap = sum.saveTarget - sum.remaining;
-  if (sum.remaining >= sum.saveTarget) {
-    return '<span class="pill good">Target tabungan 20% tercapai</span>';
+// Donut SVG dari daftar {nama, jumlah, warna}. Mengembalikan string SVG.
+function donatSVG(bagian) {
+  const total = bagian.reduce((s, b) => s + b.jumlah, 0) || 1;
+  const R = 80;
+  const LINGKAR = 2 * Math.PI * R;
+  let mulai = 0;
+  let busur = '';
+  for (const b of bagian) {
+    const porsi = b.jumlah / total;
+    const panjang = Math.max(porsi * LINGKAR - 3, 1);
+    busur += '<circle cx="100" cy="100" r="' + R + '" fill="none" stroke="' + b.warna +
+      '" stroke-width="34" stroke-dasharray="' + panjang.toFixed(1) + ' ' +
+      (LINGKAR - panjang).toFixed(1) + '" stroke-dashoffset="' + (-mulai * LINGKAR).toFixed(1) + '"/>';
+    mulai += porsi;
   }
-  if (sum.remaining >= 0) {
-    return `<span class="pill warn">Kurang ${fmtRp(gap)} lagi ke target 20%</span>`;
-  }
-  return `<span class="pill bad">Defisit ${fmtRp(-sum.remaining)} — pengeluaran melebihi pemasukan</span>`;
+  return '<svg width="200" height="200" viewBox="0 0 200 200" role="img" aria-label="Diagram lingkaran pengeluaran">' +
+    busur +
+    '<text x="100" y="96" text-anchor="middle" font-size="15" font-weight="700" fill="#1c1917">Total</text>' +
+    '<text x="100" y="118" text-anchor="middle" font-size="13" fill="#57534e">' + rupiah(total) + '</text></svg>';
 }
 
-/** Donut chart SVG dari pembagian pengeluaran per kategori. */
-export function donutChart(parts, size = 220) {
-  const total = parts.reduce((s, p) => s + p.value, 0) || 1;
-  const radius = 80;
-  const cx = 110;
-  const cy = 110;
-  let angle = -Math.PI / 2;
-  const slices = parts.map((p) => {
-    const frac = p.value / total;
-    const end = angle + frac * Math.PI * 2;
-    const largeArc = frac > 0.5 ? 1 : 0;
-    const x0 = cx + radius * Math.cos(angle);
-    const y0 = cy + radius * Math.sin(angle);
-    const x1 = cx + radius * Math.cos(end);
-    const y1 = cy + radius * Math.sin(end);
-    angle = end;
-    if (frac <= 0) return '';
-    if (frac >= 0.999) {
-      return `<circle cx="${cx}" cy="${cy}" r="${radius}" fill="none" stroke="${p.color}" stroke-width="34"/>`;
-    }
-    return `<path d="M ${x0.toFixed(1)} ${y0.toFixed(1)} A ${radius} ${radius} 0 ${largeArc} 1 ${x1.toFixed(1)} ${y1.toFixed(1)}" fill="none" stroke="${p.color}" stroke-width="34"/>`;
+const WARNA_KATEGORI = ['#0f766e', '#f59e0b', '#0369a1', '#7c3aed', '#db2777', '#65a30d', '#ea580c', '#78716c'];
+
+function barisKategori(item, i, total) {
+  const persen = total ? (item.jumlah / total * 100) : 0;
+  return '<tr><td><span class="titik" style="background:' + WARNA_KATEGORI[i % WARNA_KATEGORI.length] + '"></span> ' +
+    item.nama + ' <span style="color:#57534e">(' + item.rincian + ')</span></td>' +
+    '<td class="angka">' + rupiah(item.jumlah) + '</td>' +
+    '<td class="angka">' + persen.toFixed(1).replace('.', ',') + '%</td></tr>';
+}
+
+/* ---------- Dashboard ---------- */
+
+function tampilDashboard(st) {
+  const masuk = st.pemasukan.reduce((s, p) => s + p.jumlah, 0);
+  const keluar = st.belanja.reduce((s, b) => s + b.jumlah, 0);
+  const sisa = masuk - keluar;
+  const targetTabung = masuk * RTH_DATA.persenTabungan / 100;
+  const gap = targetTabung - sisa;
+  const pokok = st.belanja.filter(b => b.golongan === 'pokok').reduce((s, b) => s + b.jumlah, 0);
+  const gaya = st.belanja.filter(b => b.golongan === 'gaya').reduce((s, b) => s + b.jumlah, 0);
+
+  const bagian = st.belanja.map((b, i) => ({ nama: b.nama, jumlah: b.jumlah, warna: WARNA_KATEGORI[i % WARNA_KATEGORI.length] }));
+  const legenda = bagian.map(b =>
+    '<li><span class="titik" style="background:' + b.warna + '"></span>' + b.nama +
+    ' — <strong>' + rupiah(b.jumlah) + '</strong></li>').join('');
+
+  const tigaTerakhir = st.transaksi.slice(-3).reverse().map(t =>
+    '<tr><td>' + t.tanggal + '</td><td>' + t.keterangan + '</td>' +
+    '<td><span class="lencana ' + (t.jenis === 'masuk' ? 'lencana-masuk' : 'lencana-keluar') + '">' +
+    (t.jenis === 'masuk' ? 'Masuk' : 'Keluar') + '</span></td>' +
+    '<td class="angka">' + rupiah(t.jumlah) + '</td></tr>').join('');
+
+  const statusTabung = gap <= 0
+    ? '<div class="status status-baik">Target tabungan ' + RTH_DATA.persenTabungan + '% tercapai — sisa ' + rupiah(sisa) + ' sudah di atas target ' + rupiah(targetTabung) + '.</div>'
+    : '<div class="status status-waspada">Target tabungan ' + RTH_DATA.persenTabungan + '% (' + rupiah(targetTabung) + ') belum tercapai — kurang ' + rupiah(gap) + '. Coba saran hemat di Kalkulator Anggaran.</div>';
+
+  return '<h1 class="judul-halaman">Dashboard Anggaran Keluarga</h1>' +
+    '<p class="subjudul">Ringkasan keuangan bulan November 2026 — semua angka contoh dan bisa diubah.</p>' +
+    '<div class="grid-ringkas">' +
+    '<div class="kartu-ringkas"><div class="label">Pemasukan / bulan</div><div class="angka angka-hijau">' + rupiah(masuk) + '</div><div class="catatan">Gaji + sampingan</div></div>' +
+    '<div class="kartu-ringkas"><div class="label">Pengeluaran / bulan</div><div class="angka angka-merah">' + rupiah(keluar) + '</div><div class="catatan">8 kategori</div></div>' +
+    '<div class="kartu-ringkas"><div class="label">Sisa / bulan</div><div class="angka">' + rupiah(sisa) + '</div><div class="catatan">' + (sisa / masuk * 100).toFixed(1).replace('.', ',') + '% dari pemasukan</div></div>' +
+    '<div class="kartu-ringkas"><div class="label">Target tabungan ' + RTH_DATA.persenTabungan + '%</div><div class="angka">' + rupiah(targetTabung) + '</div><div class="catatan">' + (gap <= 0 ? 'Tercapai' : 'Kurang ' + rupiah(gap)) + '</div></div>' +
+    '</div>' +
+    '<div class="dua-kolom">' +
+    '<section class="kartu"><h2>Pengeluaran per kategori</h2>' +
+    '<div class="donat-bungkus">' + donatSVG(bagian) + '<ul class="legenda">' + legenda + '</ul></div></section>' +
+    '<section class="kartu"><h2>Aturan 50/30/20</h2>' +
+    '<p>Kebutuhan (pokok) <strong>' + rupiah(pokok) + '</strong> — ' + (pokok / masuk * 100).toFixed(1).replace('.', ',') + '% dari pemasukan, acuan 50%.</p>' +
+    '<div class="bilah-luar"><div class="bilah-dalam" style="width:' + Math.min(pokok / masuk * 100, 100) + '%"></div></div>' +
+    '<p>Keinginan (gaya) <strong>' + rupiah(gaya) + '</strong> — ' + (gaya / masuk * 100).toFixed(1).replace('.', ',') + '%, acuan 30%.</p>' +
+    '<div class="bilah-luar"><div class="bilah-dalam kuning" style="width:' + Math.min(gaya / masuk * 100, 100) + '%"></div></div>' +
+    '<p>Tabungan (sisa) <strong>' + rupiah(sisa) + '</strong> — ' + (sisa / masuk * 100).toFixed(1).replace('.', ',') + '%, acuan 20%.</p>' +
+    '<div class="bilah-luar"><div class="bilah-dalam" style="width:' + Math.min(sisa / masuk * 100, 100) + '%"></div></div>' +
+    statusTabung + '</section>' +
+    '</div>' +
+    '<section class="kartu"><h2>3 transaksi terakhir</h2>' +
+    '<table><thead><tr><th>Tanggal</th><th>Keterangan</th><th>Tipe</th><th class="angka">Jumlah</th></tr></thead>' +
+    '<tbody>' + tigaTerakhir + '</tbody></table>' +
+    '<p><a href="#/tracker">Lihat semua transaksi di Tracker →</a></p></section>';
+}
+
+/* ---------- Kalkulator ---------- */
+
+function tampilKalkulator(st) {
+  const masukHtml = st.pemasukan.map((p, i) =>
+    '<label for="msk-' + i + '">' + p.nama + ' (Rp/bulan)</label>' +
+    '<input type="number" id="msk-' + i + '" min="0" step="50000" value="' + p.jumlah + '">').join('');
+  const belanjaHtml = st.belanja.map((b, i) =>
+    '<label for="blj-' + i + '">' + b.nama + ' — ' + b.rincian + ' (Rp/bulan)</label>' +
+    '<input type="number" id="blj-' + i + '" min="0" step="50000" value="' + b.jumlah + '">').join('');
+
+  return '<h1 class="judul-halaman">Kalkulator Anggaran</h1>' +
+    '<p class="subjudul">Ubah angka di bawah — total, sisa, dan saran hemat dihitung ulang seketika.</p>' +
+    '<div class="dua-kolom">' +
+    '<section class="kartu"><h2>Pemasukan</h2>' + masukHtml +
+    '<h2 style="margin-top:20px">Pengeluaran</h2>' + belanjaHtml +
+    '<button class="tombol tombol-sekunder" id="btn-reset-contoh" type="button">Reset ke contoh</button></section>' +
+    '<section class="kartu"><h2>Hasil hitungan</h2>' +
+    '<table><tbody>' +
+    '<tr><td>Total pemasukan</td><td class="angka" id="hit-total-masuk">—</td></tr>' +
+    '<tr><td>Total pengeluaran</td><td class="angka" id="hit-total-keluar">—</td></tr>' +
+    '<tr class="total"><td>Sisa per bulan</td><td class="angka" id="hit-sisa">—</td></tr>' +
+    '<tr><td>Tabungan dari sisa</td><td class="angka" id="hit-persen-tabung">—</td></tr>' +
+    '<tr><td>Target tabungan ' + RTH_DATA.persenTabungan + '%</td><td class="angka" id="hit-target-tabung">—</td></tr>' +
+    '</tbody></table>' +
+    '<div id="hit-status"></div>' +
+    '<h3 style="margin-top:18px">Banding 50/30/20</h3>' +
+    '<div id="hit-banding"></div>' +
+    '<div id="hit-saran"></div>' +
+    '<button class="tombol" id="btn-terapkan-saran" type="button">Terapkan saran hemat</button>' +
+    '</section></div>';
+}
+
+// Hitung saran pemotongan saat sisa di bawah target tabungan.
+// Prioritas potong: Hiburan, Lain-lain, lalu Makanan — secukupnya saja.
+function hitungSaran(st, kurang) {
+  const urutan = ['Hiburan', 'Lain-lain', 'Makanan'];
+  const saran = [];
+  let perlu = kurang;
+  for (const nama of urutan) {
+    if (perlu <= 0) break;
+    const item = st.belanja.find(b => b.nama === nama);
+    if (!item || item.jumlah <= 0) continue;
+    const potong = Math.min(item.jumlah, perlu);
+    saran.push({ nama, potong });
+    perlu -= potong;
+  }
+  return { saran, tersisa: perlu };
+}
+
+/* ---------- Tracker ---------- */
+
+function tampilTracker(st, saring) {
+  const daftar = st.transaksi.filter(t => !saring || t.kategori === saring);
+  const masuk = st.transaksi.filter(t => t.jenis === 'masuk').reduce((s, t) => s + t.jumlah, 0);
+  const keluar = st.transaksi.filter(t => t.jenis === 'keluar').reduce((s, t) => s + t.jumlah, 0);
+  const opsiKategori = ['Semua', ...new Set(st.transaksi.map(t => t.kategori))]
+    .map(k => '<option value="' + (k === 'Semua' ? '' : k) + '"' + (saring === k || (k === 'Semua' && !saring) ? ' selected' : '') + '>' + k + '</option>').join('');
+
+  const baris = daftar.map(t => {
+    const idx = st.transaksi.indexOf(t);
+    return '<tr><td>' + t.tanggal + '</td><td>' + t.keterangan + '</td><td>' + t.kategori + '</td>' +
+      '<td><span class="lencana ' + (t.jenis === 'masuk' ? 'lencana-masuk' : 'lencana-keluar') + '">' +
+      (t.jenis === 'masuk' ? 'Masuk' : 'Keluar') + '</span></td>' +
+      '<td class="angka">' + rupiah(t.jumlah) + '</td>' +
+      '<td><button class="tombol tombol-kecil btn-hapus" type="button" data-idx="' + idx + '">Hapus</button></td></tr>';
   }).join('');
-  return `<svg width="${size}" height="${size}" viewBox="0 0 220 220" role="img" aria-label="Donut chart pembagian pengeluaran per kategori">${slices}
-    <text x="110" y="104" text-anchor="middle" font-size="15" fill="#5b6b60">Total/bulan</text>
-    <text x="110" y="128" text-anchor="middle" font-size="17" font-weight="700" fill="#1a2e22">${fmtRp(total)}</text></svg>`;
+
+  return '<h1 class="judul-halaman">Tracker Pengeluaran</h1>' +
+    '<p class="subjudul">Catat setiap pemasukan dan pengeluaran November 2026. Transaksi baru ikut mengubah angka Dashboard.</p>' +
+    '<div class="grid-ringkas">' +
+    '<div class="kartu-ringkas"><div class="label">Total masuk</div><div class="angka angka-hijau" id="trx-masuk">' + rupiah(masuk) + '</div></div>' +
+    '<div class="kartu-ringkas"><div class="label">Total keluar</div><div class="angka angka-merah" id="trx-keluar">' + rupiah(keluar) + '</div></div>' +
+    '<div class="kartu-ringkas"><div class="label">Saldo bulan ini</div><div class="angka" id="trx-saldo">' + rupiah(masuk - keluar) + '</div></div>' +
+    '<div class="kartu-ringkas"><div class="label">Jumlah transaksi</div><div class="angka">' + st.transaksi.length + '</div><div class="catatan">Ditampilkan: ' + daftar.length + '</div></div>' +
+    '</div>' +
+    '<div class="dua-kolom">' +
+    '<section class="kartu"><h2>Tambah transaksi</h2>' +
+    '<form id="form-trx"><div class="form-baris">' +
+    '<div><label for="trx-tanggal">Tanggal</label><input type="date" id="trx-tanggal" value="2026-11-26" required></div>' +
+    '<div><label for="trx-jenis">Tipe</label><select id="trx-jenis"><option value="keluar">Keluar</option><option value="masuk">Masuk</option></select></div>' +
+    '<div><label for="trx-keterangan">Keterangan</label><input type="text" id="trx-keterangan" placeholder="cth. Belanja pasar" required></div>' +
+    '<div><label for="trx-jumlah">Jumlah (Rp)</label><input type="number" id="trx-jumlah" min="0" step="1000" placeholder="100000" required></div>' +
+    '</div><label for="trx-kategori">Kategori</label>' +
+    '<select id="trx-kategori">' + st.belanja.map(b => '<option>' + b.nama + '</option>').join('') + '<option>Gaji</option></select>' +
+    '<button class="tombol" type="submit">Tambah transaksi</button></form></section>' +
+    '<section class="kartu"><h2>Daftar transaksi</h2>' +
+    '<div class="pilihan-filter"><label for="trx-saring" style="margin:0">Saring kategori:</label>' +
+    '<select id="trx-saring">' + opsiKategori + '</select></div>' +
+    '<table><thead><tr><th>Tanggal</th><th>Keterangan</th><th>Kategori</th><th>Tipe</th><th class="angka">Jumlah</th><th></th></tr></thead>' +
+    '<tbody id="trx-badan">' + baris + '</tbody></table></section>' +
+    '</div>';
 }
 
-function categoryBars(state, sum) {
-  return CATEGORIES.map((cat) => {
-    const value = state.expenses[cat.id] || 0;
-    const pct = sum.income > 0 ? (value / sum.income) * 100 : 0;
-    const level = pct > 25 ? 'over' : pct > 18 ? 'near' : '';
-    return `<div class="bar-row"><span>${cat.label}</span>
-      <div class="bar-track"><div class="bar-fill ${level}" style="width:${Math.min(100, pct * 2.5)}%"></div></div>
-      <span class="bar-val">${fmtRp(value)} · ${fmtPct(pct / 100)}</span></div>`;
+/* ---------- Target Tabungan ---------- */
+
+function tampilTabungan(st) {
+  const kartu = st.target.map((g, i) => {
+    const terkumpul = g.terkumpul + (st.setoran[i] || 0);
+    const persen = Math.min(terkumpul / g.tujuan * 100, 100);
+    const kurang = Math.max(g.tujuan - terkumpul, 0);
+    return '<section class="kartu"><h2>' + g.nama + '</h2>' +
+      '<p>' + g.catatan + '</p>' +
+      '<p><strong>' + rupiah(terkumpul) + '</strong> dari <strong>' + rupiah(g.tujuan) + '</strong> — ' +
+      persen.toFixed(1).replace('.', ',') + '% tercapai, kurang ' + rupiah(kurang) + '.</p>' +
+      '<div class="bilah-luar"><div class="bilah-dalam" style="width:' + persen + '%"></div></div>' +
+      '<div class="bilah-baris"><span>Terkumpul</span><span>Target</span></div>' +
+      '<label for="setor-' + i + '">Tambah setoran (Rp)</label>' +
+      '<input type="number" id="setor-' + i + '" min="0" step="50000" placeholder="500000">' +
+      '<button class="tombol btn-setor" type="button" data-idx="' + i + '">Tambah ke tabungan</button>' +
+      '<label for="sim-' + i + '" style="margin-top:18px">Simulasi: setoran per bulan (Rp)</label>' +
+      '<input type="number" id="sim-' + i + '" min="0" step="50000" value="' + (g.setoranDefault || 500000) + '">' +
+      '<button class="tombol tombol-sekunder btn-simulasi" type="button" data-idx="' + i + '">Hitung kapan tercapai</button>' +
+      '<p id="sim-hasil-' + i + '" class="status status-baik" style="margin-top:12px"></p>' +
+      '</section>';
   }).join('');
+
+  return '<h1 class="judul-halaman">Target Tabungan</h1>' +
+    '<p class="subjudul">Tiga target keluarga — tambah setoran untuk melihat progres naik, atau simulasikan setoran bulanan.</p>' +
+    '<div class="tiga-kolom">' + kartu + '</div>';
 }
 
-function txRow(x) {
-  const sign = x.type === 'masuk' ? '+' : '−';
-  const tone = x.type === 'masuk' ? 'good' : 'bad';
-  return `<tr><td>${x.date}</td><td>${x.desc}</td><td>${categoryName(x.category)}</td>
-    <td class="num ${tone}">${sign} ${fmtRp(x.amount)}</td></tr>`;
+// Hitung bulan sampai target tercapai dari setoran bulanan.
+// Mengembalikan teks hasil, memakai tanggal awal 26 November 2026.
+function teksSimulasi(goal, tambahan, setoranBulan) {
+  const terkumpul = goal.terkumpul + tambahan;
+  const kurang = goal.tujuan - terkumpul;
+  if (kurang <= 0) return 'Target ' + goal.nama + ' sudah tercapai!';
+  if (!setoranBulan || setoranBulan <= 0) return 'Isi setoran per bulan lebih dari Rp 0 untuk menghitung.';
+  const bulan = Math.ceil(kurang / setoranBulan);
+  const selesai = new Date(2026, 10, 26);
+  selesai.setMonth(selesai.getMonth() + bulan);
+  const namaBulan = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+  return 'Dengan setoran ' + rupiah(setoranBulan) + '/bulan, target ' + goal.nama +
+    ' tercapai dalam ' + bulan + ' bulan — sekitar ' + namaBulan[selesai.getMonth()] + ' ' + selesai.getFullYear() + '.';
 }
 
-function groupMeter(label, spent, limit, rate, accent) {
-  const pct = limit > 0 ? Math.min(100, (spent / limit) * 100) : 0;
-  return `<p style="margin-top:14px"><strong>${label}:</strong> ${fmtRp(spent)} (${fmtPct(rate)}) — batas ${fmtRp(limit)}</p>
-    <div class="progress"><div style="width:${pct}%;${accent ? `background:${accent}` : ''}"></div></div>`;
-}
+/* ---------- Tips Hemat ---------- */
 
-export function renderDashboard(state) {
-  const sum = summarize(state);
-  const parts = CATEGORIES.map((c) => ({ label: c.label, value: state.expenses[c.id] || 0, color: c.color }));
-  const recent = [...state.transactions]
-    .sort((a, b) => b.date.localeCompare(a.date))
-    .slice(0, 3)
-    .map(txRow)
-    .join('');
-  return `
-  <h2>Dashboard Anggaran — November 2026</h2>
-  <p class="sub">Ringkasan keluarga 4 orang bulan ini. Semua angka dihitung dari yang Anda isi di kalkulator &amp; tracker.</p>
-  <div class="grid cards">
-    <div class="card"><h3>Pemasukan</h3><div class="big good">${fmtRp(sum.income)}</div><div class="sub">per bulan · 2 sumber</div></div>
-    <div class="card"><h3>Pengeluaran</h3><div class="big">${fmtRp(sum.expenses)}</div><div class="sub">per bulan · 8 kategori</div></div>
-    <div class="card"><h3>Sisa (tabungan)</h3><div class="big ${sum.remaining >= 0 ? 'good' : 'bad'}">${fmtRp(sum.remaining)}</div><div class="sub">${fmtPct(sum.saveRate)} dari pemasukan</div></div>
-    <div class="card"><h3>Target tabungan 20%</h3><div class="big">${fmtRp(sum.saveTarget)}</div><div class="sub">${statusPill(sum)}</div></div>
-  </div>
-  <div class="grid two" style="margin-top:16px">
-    <div class="card">
-      <h2 style="margin-top:0">Breakdown Pengeluaran</h2>
-      <div class="donut-wrap">${donutChart(parts)}
-        <ul class="legend">${parts.map((p) => `<li><span class="dot" style="background:${p.color}"></span>${p.label}<span class="amt">${fmtRp(p.value)}</span></li>`).join('')}</ul>
-      </div>
-    </div>
-    <div class="card">
-      <h2 style="margin-top:0">Aturan 50 / 30 / 20</h2>
-      <p>Kebutuhan ideal ≤50% pemasukan, keinginan ≤30%, tabungan 20%.</p>
-      ${groupMeter('Kebutuhan', sum.groups.kebutuhan, sum.income * RULE.kebutuhan, sum.groups.kebutuhan / sum.income, '')}
-      ${groupMeter('Keinginan', sum.groups.keinginan, sum.income * RULE.keinginan, sum.groups.keinginan / sum.income, '#be123c')}
-      ${groupMeter('Tabungan', sum.remaining, sum.saveTarget, sum.saveRate, '#0b6e46')}
-    </div>
-  </div>
-  <div class="card" style="margin-top:16px">
-    <h2 style="margin-top:0">Per Kategori</h2>
-    ${categoryBars(state, sum)}
-  </div>
-  <div class="card" style="margin-top:16px">
-    <h2 style="margin-top:0">Transaksi Terakhir</h2>
-    <table><thead><tr><th>Tanggal</th><th>Keterangan</th><th>Kategori</th><th class="num">Jumlah</th></tr></thead>
-    <tbody>${recent}</tbody></table>
-    <p style="margin-top:12px"><a class="btn small" href="#/tracker">Lihat semua transaksi →</a>
-    <a class="btn small" href="#/kalkulator">Ubah anggaran →</a></p>
-  </div>`;
-}
-
-function suggestionBox(state, sum) {
-  const gap = sum.saveTarget - sum.remaining;
-  if (gap <= 0) {
-    return `<div class="callout"><strong>Bagus!</strong> Sisa ${fmtRp(sum.remaining)} sudah mencapai target tabungan 20% (${fmtRp(sum.saveTarget)}). Pertahankan ritme ini.</div>`;
-  }
-  const cutFun = Math.min(gap, state.expenses.hiburan);
-  const cutFood = Math.max(0, gap - cutFun);
-  return `<div class="callout warn"><strong>Saran hemat:</strong> Anda kurang ${fmtRp(gap)} dari target tabungan 20%.
-    Coba potong Hiburan &amp; makan di luar ${fmtRp(cutFun)} dan Makanan ${fmtRp(cutFood)}.
-    <br><button class="btn small" id="apply-suggestion" type="button">Terapkan saran ini</button></div>`;
-}
-
-export function renderCalculator(state) {
-  const sum = summarize(state);
-  const incomeFields = state.income.map((src) => `
-    <label for="inc-${src.id}">${src.label} (Rp/bulan)</label>
-    <input type="number" id="inc-${src.id}" data-income="${src.id}" min="0" step="50000" value="${src.amount}">`).join('');
-  const expenseFields = CATEGORIES.map((cat) => `
-    <label for="exp-${cat.id}">${cat.label} (Rp/bulan)</label>
-    <input type="number" id="exp-${cat.id}" data-expense="${cat.id}" min="0" step="50000" value="${state.expenses[cat.id] || 0}">`).join('');
-  return `
-  <h2>Kalkulator Anggaran Keluarga</h2>
-  <p class="sub">Ubah angka di bawah — total, sisa, dan saran dihitung ulang seketika. Contoh awal: keluarga 4 orang, pemasukan Rp 12,5 jt/bulan.</p>
-  <div class="grid calc">
-    <div class="card">
-      <h3 style="margin-top:0">Pemasukan</h3>${incomeFields}
-      <h3 style="margin-top:18px">Pengeluaran per kategori</h3>${expenseFields}
-      <p style="margin-top:16px"><button class="btn" id="reset-budget" type="button">Kembalikan ke angka contoh</button></p>
-    </div>
-    <div>
-      <div class="card">
-        <h3 style="margin-top:0">Hasil perhitungan</h3>
-        <p>Total pemasukan<br><span class="big good" id="calc-income">${fmtRp(sum.income)}</span></p>
-        <p>Total pengeluaran<br><span class="big" id="calc-expense">${fmtRp(sum.expenses)}</span></p>
-        <p>Sisa untuk ditabung<br><span class="big ${sum.remaining >= 0 ? 'good' : 'bad'}" id="calc-remaining">${fmtRp(sum.remaining)}</span></p>
-        <p>Persentase tabungan<br><span class="big" id="calc-rate">${fmtPct(sum.saveRate)}</span> <span class="sub">dari pemasukan</span></p>
-        <p>Target tabungan 20%<br><span class="big">${fmtRp(sum.saveTarget)}</span></p>
-        <div id="calc-suggestion">${suggestionBox(state, sum)}</div>
-      </div>
-      <div class="card" style="margin-top:16px">
-        <h3 style="margin-top:0">Bandingkan dengan 50/30/20</h3>
-        <p>Kebutuhan Anda <strong>${fmtPct(sum.groups.kebutuhan / sum.income)}</strong> (ideal ≤50%)</p>
-        <p>Keinginan Anda <strong>${fmtPct(sum.groups.keinginan / sum.income)}</strong> (ideal ≤30%)</p>
-        <p>Tabungan Anda <strong>${fmtPct(sum.saveRate)}</strong> (ideal 20%)</p>
-        <p class="note">Bila kebutuhan di atas 50%, yang paling cepat terasa biasanya: masak di rumah, belanja pasar mingguan, dan audit langganan — lihat <a href="#/tips">Tips Hemat</a>.</p>
-      </div>
-    </div>
-  </div>`;
-}
-
-export function renderTracker(state) {
-  const tx = [...state.transactions].sort((a, b) => b.date.localeCompare(a.date));
-  const masuk = tx.filter((x) => x.type === 'masuk').reduce((s, x) => s + x.amount, 0);
-  const keluar = tx.filter((x) => x.type === 'keluar').reduce((s, x) => s + x.amount, 0);
-  const opts = CATEGORIES.map((c) => `<option value="${c.id}">${c.label}</option>`).join('');
-  const rows = tx.map((x) => {
-    const sign = x.type === 'masuk' ? '+' : '−';
-    const tone = x.type === 'masuk' ? 'good' : 'bad';
-    return `<tr><td>${x.date}</td><td>${x.desc}</td><td>${categoryName(x.category)}</td>
-      <td class="num ${tone}">${sign} ${fmtRp(x.amount)}</td>
-      <td><button class="btn small danger" data-del="${x.id}" type="button">Hapus</button></td></tr>`;
+function tampilTips(st) {
+  const totalSemua = RTH_DATA.tips.reduce((s, t) => s + t.hemat, 0);
+  const item = RTH_DATA.tips.map(t => {
+    const aktif = st.tipsDipilih.has(t.id);
+    return '<li><input type="checkbox" class="cek-tip" id="tip-' + t.id + '" data-id="' + t.id + '"' + (aktif ? ' checked' : '') + '>' +
+      '<label for="tip-' + t.id + '" style="margin:0;flex:1"><span class="judul-tip">' + t.judul + '</span><br>' +
+      '<span class="detail-tip">' + t.detail + '</span></label>' +
+      '<span class="hemat-tip">' + rupiah(t.hemat) + '/bln</span></li>';
   }).join('');
-  return `
-  <h2>Tracker Pengeluaran — November 2026</h2>
-  <p class="sub">Semua pemasukan dan pengeluaran bulan ini. Tambah transaksi baru dan total di bawah ikut berubah.</p>
-  <div class="grid cards" style="grid-template-columns:repeat(3,1fr)">
-    <div class="card"><h3>Total masuk</h3><div class="big good">${fmtRp(masuk)}</div></div>
-    <div class="card"><h3>Total keluar</h3><div class="big">${fmtRp(keluar)}</div></div>
-    <div class="card"><h3>Saldo tercatat</h3><div class="big ${masuk - keluar >= 0 ? 'good' : 'bad'}">${fmtRp(masuk - keluar)}</div></div>
-  </div>
-  <div class="grid calc" style="margin-top:16px">
-    <div class="card">
-      <h3 style="margin-top:0">Daftar transaksi (${tx.length})</h3>
-      <label for="filter-cat">Filter kategori</label>
-      <select id="filter-cat"><option value="">Semua kategori</option>${opts}<option value="__income">Pemasukan</option></select>
-      <div style="overflow-x:auto;margin-top:8px">
-      <table><thead><tr><th>Tanggal</th><th>Keterangan</th><th>Kategori</th><th class="num">Jumlah</th><th></th></tr></thead>
-      <tbody id="tx-body">${rows}</tbody></table></div>
-    </div>
-    <div class="card">
-      <h3 style="margin-top:0">Tambah transaksi</h3>
-      <form id="tx-form">
-        <label for="tx-date">Tanggal</label>
-        <input type="date" id="tx-date" value="2026-11-26" required>
-        <label for="tx-desc">Keterangan</label>
-        <input type="text" id="tx-desc" placeholder="cth. Belanja mingguan pasar" maxlength="60" required>
-        <div class="form-row">
-          <div><label for="tx-type">Tipe</label>
-            <select id="tx-type"><option value="keluar">Pengeluaran</option><option value="masuk">Pemasukan</option></select></div>
-          <div><label for="tx-amount">Jumlah (Rp)</label>
-            <input type="number" id="tx-amount" min="1000" step="1000" placeholder="100000" required></div>
-        </div>
-        <label for="tx-cat">Kategori</label>
-        <select id="tx-cat">${opts}</select>
-        <p style="margin-top:14px"><button class="btn primary" type="submit">Tambah transaksi</button></p>
-        <p class="hint" id="tx-error" role="alert"></p>
-      </form>
-      <p class="note">Transaksi tersimpan di browser Anda dan langsung mengubah saldo serta angka dashboard.</p>
-    </div>
-  </div>`;
+
+  return '<h1 class="judul-halaman">Tips Hemat</h1>' +
+    '<p class="subjudul">Delapan kebiasaan kecil yang bila dijumlahkan menghemat sampai ' + rupiah(totalSemua) + ' per bulan. Centang yang mau kamu jalankan.</p>' +
+    '<section class="kartu"><h2>Potensi hemat total: ' + rupiah(totalSemua) + '/bulan</h2>' +
+    '<p>Yang kamu centang: <span class="total-potensi" id="tips-total-terpilih">Rp 0</span> per bulan.</p>' +
+    '<ul class="daftar-tips">' + item + '</ul>' +
+    '<button class="tombol" id="btn-terapkan-tips" type="button">Terapkan tips tercentang ke Kalkulator</button>' +
+    '<p id="tips-pesan" style="margin-top:12px"></p></section>';
 }
 
-function goalCard(goal, monthlySave) {
-  const pct = Math.min(100, (goal.saved / goal.target) * 100);
-  const left = Math.max(0, goal.target - goal.saved);
-  let eta;
-  if (left === 0) {
-    eta = 'Tercapai ✓';
-  } else if (monthlySave > 0) {
-    const months = Math.ceil(left / monthlySave);
-    const when = new Date(2026, 10 + months, 1).toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
-    eta = `±${months} bulan lagi (${when})`;
-  } else {
-    eta = 'Naikkan sisa bulanan dulu agar ada setoran';
-  }
-  return `<div class="card" style="margin-bottom:16px">
-    <h3 style="color:var(--ink);font-size:1.1rem;text-transform:none;letter-spacing:0">${goal.name}</h3>
-    <p>${goal.note}</p>
-    <p><strong>${fmtRp(goal.saved)}</strong> dari <strong>${fmtRp(goal.target)}</strong> — ${fmtPct(pct / 100)} · kurang ${fmtRp(left)}</p>
-    <div class="progress"><div style="width:${pct}%"></div></div>
-    <p style="margin-top:10px">Dengan setoran ${fmtRp(monthlySave)}/bulan: <strong>${eta}</strong></p>
-    <form class="add-save" data-goal="${goal.id}">
-      <div class="form-row"><div>
-        <label for="add-${goal.id}">Tambah setoran (Rp)</label>
-        <input type="number" id="add-${goal.id}" min="10000" step="10000" placeholder="500000" required>
-      </div><div><label>&nbsp;</label><button class="btn small" type="submit">Tambah ke tabungan</button></div></div>
-    </form></div>`;
-}
-
-export function renderSavings(state) {
-  const sum = summarize(state);
-  const monthlySave = Math.max(0, sum.remaining);
-  return `
-  <h2>Target Tabungan</h2>
-  <p class="sub">Sisa anggaran bulan ini <strong>${fmtRp(monthlySave)}</strong> dipakai sebagai setoran bulanan untuk simulasi di bawah. Ubah anggaran di <a href="#/kalkulator">kalkulator</a> dan tanggal tercapai ikut berubah.</p>
-  ${state.goals.map((g) => goalCard(g, monthlySave)).join('')}
-  <div class="card">
-    <h3 style="margin-top:0">Simulasi: berapa lama sampai dana darurat penuh?</h3>
-    <label for="sim-monthly">Setoran per bulan (Rp)</label>
-    <input type="number" id="sim-monthly" min="0" step="100000" value="${monthlySave}">
-    <p id="sim-result" style="margin-top:12px"></p>
-    <p class="note">Dana darurat Rp 30 jt, sudah terkumpul Rp 12,5 jt — kurang Rp 17,5 jt.</p>
-  </div>`;
-}
-
-export function renderTips(state) {
-  const picked = new Set(state.checkedTips);
-  const pickedSave = TIPS.filter((x) => picked.has(x.id)).reduce((s, x) => s + x.save, 0);
-  const allSave = TIPS.reduce((s, x) => s + x.save, 0);
-  const rest = Math.max(0, summarize(state).remaining);
-  const items = TIPS.map((x) => `<div class="tip">
-    <input type="checkbox" id="tip-${x.id}" data-tip="${x.id}" ${picked.has(x.id) ? 'checked' : ''}>
-    <label for="tip-${x.id}" style="margin:0;font-weight:600">${x.title}<br><span style="font-weight:400;color:var(--muted)">${x.desc}</span></label>
-    <span class="save">hemat ${fmtRp(x.save)}/bln</span></div>`).join('');
-  return `
-  <h2>Tips Hemat — Potensi Rp 1,15 Jt/Bulan</h2>
-  <p class="sub">Centang tips yang sudah Anda lakukan. Total potensi hemat dihitung langsung — dan bila diterapkan, sisa tabungan Anda naik sebesar itu.</p>
-  <div class="grid cards" style="grid-template-columns:repeat(2,1fr)">
-    <div class="card"><h3>Potensi hemat terpilih</h3><div class="big good" id="tips-total">${fmtRp(pickedSave)}/bln</div><div class="sub">${picked.size} dari ${TIPS.length} tips dicentang</div></div>
-    <div class="card"><h3>Bila semua tips diterapkan</h3><div class="big">${fmtRp(allSave)}/bln</div><div class="sub">Sisa tabungan bisa naik dari ${fmtRp(rest)} menjadi ${fmtRp(rest + allSave)}</div></div>
-  </div>
-  <div class="card" style="margin-top:16px">${items}
-    <p style="margin-top:16px"><button class="btn primary" id="apply-tips" type="button">Terapkan hemat terpilih ke kalkulator</button>
-    <span class="hint" id="tips-msg"></span></p>
-  </div>`;
-}
+const RTH_TAMPIL = {
+  tampilDashboard,
+  tampilKalkulator,
+  tampilTracker,
+  tampilTabungan,
+  tampilTips,
+  hitungSaran,
+  teksSimulasi
+};

@@ -1,251 +1,243 @@
-// Router hash + state untuk Rumah Tangga Hemat v2.
-// State disimpan di localStorage (kunci 'rth-v2'); tanpa itu, angka contoh
-// dari data.js dipakai. Semua halaman dirender dari state — tidak ada angka
-// hasil hitung yang di-hardcode di markup.
-import { CATEGORIES, DEFAULT_EXPENSES, DEFAULT_GOALS, DEFAULT_INCOME, DEFAULT_TRANSACTIONS, TIPS, fmtRp } from './data.js';
-import { renderCalculator, renderDashboard, renderSavings, renderTips, renderTracker, summarize } from './views.js';
+// Rumah Tangga Hemat — state, router hash, dan wiring semua kontrol.
+// Data awal disalin dari RTH_DATA supaya perubahan pengguna tidak merusak contoh.
+'use strict';
 
-const KEY = 'rth-v2';
-
-function blankState() {
-  return {
-    income: DEFAULT_INCOME.map((x) => ({ ...x })),
-    expenses: { ...DEFAULT_EXPENSES },
-    transactions: DEFAULT_TRANSACTIONS.map((x) => ({ ...x })),
-    goals: DEFAULT_GOALS.map((x) => ({ ...x })),
-    checkedTips: [],
-  };
+// Salinan dalam dari struktur data contoh (JSON cukup: hanya angka & teks).
+function salinContoh(obj) {
+  return JSON.parse(JSON.stringify(obj));
 }
 
-function restoreState() {
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return blankState();
-    const saved = JSON.parse(raw);
-    if (!saved || !Array.isArray(saved.income) || typeof saved.expenses !== 'object') return blankState();
-    return { ...blankState(), ...saved };
-  } catch {
-    return blankState();
+const RTH_STATE = {
+  pemasukan: salinContoh(RTH_DATA.pemasukan),
+  belanja: salinContoh(RTH_DATA.belanja),
+  transaksi: salinContoh(RTH_DATA.transaksi),
+  target: salinContoh(RTH_DATA.target),
+  setoran: [0, 0, 0],
+  tipsDipilih: new Set(),
+  saringKategori: ''
+};
+
+const wadah = document.getElementById('wadah');
+
+// Baca angka dari input; kosong atau tidak valid dihitung 0.
+function bacaAngka(el) {
+  const n = Number(el && el.value);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/* ---------- Kalkulator ---------- */
+
+function hitungUlangKalkulator() {
+  const masuk = RTH_STATE.pemasukan.reduce((s, p) => s + p.jumlah, 0);
+  const keluar = RTH_STATE.belanja.reduce((s, b) => s + b.jumlah, 0);
+  const sisa = masuk - keluar;
+  const targetTabung = masuk * RTH_DATA.persenTabungan / 100;
+  const persenSisa = masuk ? (sisa / masuk * 100) : 0;
+
+  const el = id => document.getElementById(id);
+  if (el('hit-total-masuk')) el('hit-total-masuk').textContent = rupiah(masuk);
+  if (el('hit-total-keluar')) el('hit-total-keluar').textContent = rupiah(keluar);
+  if (el('hit-sisa')) el('hit-sisa').textContent = rupiah(sisa);
+  if (el('hit-persen-tabung')) el('hit-persen-tabung').textContent = persenSisa.toFixed(1).replace('.', ',') + '%';
+  if (el('hit-target-tabung')) el('hit-target-tabung').textContent = rupiah(targetTabung);
+
+  const status = el('hit-status');
+  if (status) {
+    if (sisa < 0) {
+      status.className = 'status status-bahaya';
+      status.textContent = 'Defisit! Pengeluaran melebihi pemasukan sebesar ' + rupiah(-sisa) + '. Kurangi pengeluaran di bawah.';
+    } else if (sisa >= targetTabung) {
+      status.className = 'status status-baik';
+      status.textContent = 'Surplus sehat — sisa ' + rupiah(sisa) + ' sudah mencapai target tabungan ' + RTH_DATA.persenTabungan + '%.';
+    } else {
+      status.className = 'status status-waspada';
+      status.textContent = 'Sisa ' + rupiah(sisa) + ' masih di bawah target tabungan ' + rupiah(targetTabung) + ' — kurang ' + rupiah(targetTabung - sisa) + '.';
+    }
+  }
+
+  const banding = el('hit-banding');
+  if (banding) {
+    const pokok = RTH_STATE.belanja.filter(b => b.golongan === 'pokok').reduce((s, b) => s + b.jumlah, 0);
+    const gaya = RTH_STATE.belanja.filter(b => b.golongan === 'gaya').reduce((s, b) => s + b.jumlah, 0);
+    banding.innerHTML =
+      '<p>Kebutuhan: <strong>' + (masuk ? (pokok / masuk * 100).toFixed(1).replace('.', ',') : '0') + '%</strong> (acuan 50%)</p>' +
+      '<p>Keinginan: <strong>' + (masuk ? (gaya / masuk * 100).toFixed(1).replace('.', ',') : '0') + '%</strong> (acuan 30%)</p>' +
+      '<p>Tabungan: <strong>' + persenSisa.toFixed(1).replace('.', ',') + '%</strong> (acuan 20%)</p>';
+  }
+
+  const saranEl = el('hit-saran');
+  if (saranEl) {
+    const kurang = targetTabung - sisa;
+    if (kurang > 0) {
+      const hasil = RTH_TAMPIL.hitungSaran(RTH_STATE, kurang);
+      const daftar = hasil.saran.map(s => '<li>Kurangi <strong>' + s.nama + '</strong> sebesar ' + rupiah(s.potong) + '</li>').join('');
+      saranEl.innerHTML = '<div class="saran"><strong>Saran hemat otomatis:</strong><ul>' + daftar + '</ul>' +
+        (hasil.tersisa > 0 ? '<p>Masih kurang ' + rupiah(hasil.tersisa) + ' — coba naikkan pemasukan atau potong kategori lain.</p>' : '<p>Dengan pemotongan ini target tabungan tercapai.</p>') + '</div>';
+    } else {
+      saranEl.innerHTML = '';
+    }
   }
 }
 
-let state = restoreState();
-
-function persist() {
-  try {
-    localStorage.setItem(KEY, JSON.stringify(state));
-  } catch {
-    // Penyimpanan penuh/nonaktif: situs tetap jalan di memori.
-  }
-}
-
-const app = document.getElementById('app');
-
-function showPage() {
-  const hash = location.hash || '#/';
-  const page = hash.replace(/^#\/?/, '').split('/')[0] || 'dashboard';
-  document.querySelectorAll('[data-nav]').forEach((a) => {
-    a.classList.toggle('active', a.dataset.nav === page);
+function pasangKalkulator() {
+  RTH_STATE.pemasukan.forEach((p, i) => {
+    const input = document.getElementById('msk-' + i);
+    if (input) input.addEventListener('input', () => { p.jumlah = bacaAngka(input); hitungUlangKalkulator(); });
   });
-  if (page === 'kalkulator') {
-    app.innerHTML = renderCalculator(state);
-    wireCalculator();
-  } else if (page === 'tracker') {
-    app.innerHTML = renderTracker(state);
-    wireTracker();
-  } else if (page === 'tabungan') {
-    app.innerHTML = renderSavings(state);
-    wireSavings();
-  } else if (page === 'tips') {
-    app.innerHTML = renderTips(state);
-    wireTips();
-  } else {
-    app.innerHTML = renderDashboard(state);
-  }
+  RTH_STATE.belanja.forEach((b, i) => {
+    const input = document.getElementById('blj-' + i);
+    if (input) input.addEventListener('input', () => { b.jumlah = bacaAngka(input); hitungUlangKalkulator(); });
+  });
+  const reset = document.getElementById('btn-reset-contoh');
+  if (reset) reset.addEventListener('click', () => {
+    RTH_STATE.pemasukan = salinContoh(RTH_DATA.pemasukan);
+    RTH_STATE.belanja = salinContoh(RTH_DATA.belanja);
+    tampilRute('kalkulator');
+  });
+  const terapkan = document.getElementById('btn-terapkan-saran');
+  if (terapkan) terapkan.addEventListener('click', () => {
+    const masuk = RTH_STATE.pemasukan.reduce((s, p) => s + p.jumlah, 0);
+    const keluar = RTH_STATE.belanja.reduce((s, b) => s + b.jumlah, 0);
+    const kurang = masuk * RTH_DATA.persenTabungan / 100 - (masuk - keluar);
+    if (kurang <= 0) return;
+    const hasil = RTH_TAMPIL.hitungSaran(RTH_STATE, kurang);
+    for (const s of hasil.saran) {
+      const item = RTH_STATE.belanja.find(b => b.nama === s.nama);
+      if (item) item.jumlah = Math.max(item.jumlah - s.potong, 0);
+    }
+    tampilRute('kalkulator');
+  });
+  hitungUlangKalkulator();
+}
+
+/* ---------- Tracker ---------- */
+
+function pasangTracker() {
+  const form = document.getElementById('form-trx');
+  if (form) form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const jumlah = bacaAngka(document.getElementById('trx-jumlah'));
+    const keterangan = document.getElementById('trx-keterangan').value.trim();
+    if (jumlah <= 0 || !keterangan) return;
+    RTH_STATE.transaksi.push({
+      tanggal: document.getElementById('trx-tanggal').value || '2026-11-26',
+      keterangan,
+      kategori: document.getElementById('trx-kategori').value,
+      jumlah,
+      jenis: document.getElementById('trx-jenis').value
+    });
+    RTH_STATE.transaksi.sort((a, b) => a.tanggal < b.tanggal ? -1 : 1);
+    tampilRute('tracker');
+  });
+  const saring = document.getElementById('trx-saring');
+  if (saring) saring.addEventListener('change', () => {
+    RTH_STATE.saringKategori = saring.value;
+    tampilRute('tracker');
+  });
+  document.querySelectorAll('.btn-hapus').forEach(btn => {
+    btn.addEventListener('click', () => {
+      RTH_STATE.transaksi.splice(Number(btn.dataset.idx), 1);
+      tampilRute('tracker');
+    });
+  });
+}
+
+/* ---------- Tabungan ---------- */
+
+function pasangTabungan() {
+  document.querySelectorAll('.btn-setor').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const i = Number(btn.dataset.idx);
+      const input = document.getElementById('setor-' + i);
+      const tambah = bacaAngka(input);
+      if (tambah <= 0) return;
+      RTH_STATE.setoran[i] = (RTH_STATE.setoran[i] || 0) + tambah;
+      tampilRute('tabungan');
+    });
+  });
+  document.querySelectorAll('.btn-simulasi').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const i = Number(btn.dataset.idx);
+      const setoranBulan = bacaAngka(document.getElementById('sim-' + i));
+      const hasil = document.getElementById('sim-hasil-' + i);
+      if (hasil) hasil.textContent = RTH_TAMPIL.teksSimulasi(RTH_STATE.target[i], RTH_STATE.setoran[i] || 0, setoranBulan);
+    });
+  });
+  // Isi hasil simulasi awal untuk tiap target, memakai setoran default data.
+  RTH_STATE.target.forEach((g, i) => {
+    const hasil = document.getElementById('sim-hasil-' + i);
+    if (hasil) hasil.textContent = RTH_TAMPIL.teksSimulasi(g, RTH_STATE.setoran[i] || 0, g.setoranDefault || 500000);
+  });
+}
+
+/* ---------- Tips ---------- */
+
+function hitungTotalTips() {
+  let total = 0;
+  for (const t of RTH_DATA.tips) if (RTH_STATE.tipsDipilih.has(t.id)) total += t.hemat;
+  const el = document.getElementById('tips-total-terpilih');
+  if (el) el.textContent = rupiah(total);
+  return total;
+}
+
+function pasangTips() {
+  document.querySelectorAll('.cek-tip').forEach(cek => {
+    cek.addEventListener('change', () => {
+      if (cek.checked) RTH_STATE.tipsDipilih.add(cek.dataset.id);
+      else RTH_STATE.tipsDipilih.delete(cek.dataset.id);
+      hitungTotalTips();
+    });
+  });
+  hitungTotalTips();
+  const terapkan = document.getElementById('btn-terapkan-tips');
+  if (terapkan) terapkan.addEventListener('click', () => {
+    const total = hitungTotalTips();
+    const pesan = document.getElementById('tips-pesan');
+    if (total <= 0) {
+      if (pesan) pesan.textContent = 'Centang dulu minimal satu tips.';
+      return;
+    }
+    // Terapkan penghematan ke kalkulator: potong Hiburan, Lain-lain,
+    // lalu Makanan, secukupnya dari total tips yang dicentang.
+    let perlu = total;
+    for (const nama of ['Hiburan', 'Lain-lain', 'Makanan']) {
+      if (perlu <= 0) break;
+      const item = RTH_STATE.belanja.find(b => b.nama === nama);
+      if (!item) continue;
+      const potong = Math.min(item.jumlah, perlu);
+      item.jumlah -= potong;
+      perlu -= potong;
+    }
+    if (pesan) pesan.textContent = 'Tips diterapkan: pengeluaran dipotong ' + rupiah(total - perlu) + '. Lihat hasilnya di Kalkulator Anggaran.';
+  });
+}
+
+/* ---------- Router ---------- */
+
+const RUTE = {
+  '': () => RTH_TAMPIL.tampilDashboard(RTH_STATE),
+  'kalkulator': () => RTH_TAMPIL.tampilKalkulator(RTH_STATE),
+  'tracker': () => RTH_TAMPIL.tampilTracker(RTH_STATE, RTH_STATE.saringKategori),
+  'tabungan': () => RTH_TAMPIL.tampilTabungan(RTH_STATE),
+  'tips': () => RTH_TAMPIL.tampilTips(RTH_STATE)
+};
+
+function tampilRute(rute) {
+  const render = RUTE[rute] || RUTE[''];
+  wadah.innerHTML = render();
+  document.querySelectorAll('.navigasi a').forEach(a => {
+    a.classList.toggle('aktif', (a.dataset.rute || '') === rute);
+  });
+  if (rute === 'kalkulator') pasangKalkulator();
+  else if (rute === 'tracker') pasangTracker();
+  else if (rute === 'tabungan') pasangTabungan();
+  else if (rute === 'tips') pasangTips();
   window.scrollTo(0, 0);
 }
 
-/** Terapkan saran hemat dari kalkulator: potong hiburan dulu, sisanya makanan. */
-function applySavingSuggestion() {
-  const sum = summarize(state);
-  const gap = sum.saveTarget - sum.remaining;
-  if (gap <= 0) return;
-  const cutFun = Math.min(gap, state.expenses.hiburan);
-  state.expenses.hiburan -= cutFun;
-  state.expenses.makanan = Math.max(0, state.expenses.makanan - (gap - cutFun));
-  persist();
-  showPage();
+function ruteAktif() {
+  return (window.location.hash || '#/').replace(/^#\/?/, '').split('?')[0];
 }
 
-/** Hitung ulang angka hasil kalkulator tanpa merender ulang halaman. */
-function refreshCalcResults() {
-  const sum = summarize(state);
-  const setText = (id, value) => {
-    const el = document.getElementById(id);
-    if (el) el.textContent = value;
-  };
-  setText('calc-income', fmtRp(sum.income));
-  setText('calc-expense', fmtRp(sum.expenses));
-  setText('calc-remaining', fmtRp(sum.remaining));
-  setText('calc-rate', (Math.round(sum.saveRate * 1000) / 10).toLocaleString('id-ID') + '%');
-  const rem = document.getElementById('calc-remaining');
-  if (rem) rem.className = 'big ' + (sum.remaining >= 0 ? 'good' : 'bad');
-  const slot = document.getElementById('calc-suggestion');
-  if (!slot) return;
-  const gap = sum.saveTarget - sum.remaining;
-  if (gap > 0) {
-    const cutFun = Math.min(gap, state.expenses.hiburan);
-    const cutFood = Math.max(0, gap - cutFun);
-    slot.innerHTML = `<div class="callout warn"><strong>Saran hemat:</strong> Anda kurang ${fmtRp(gap)} dari target tabungan 20%.
-      Coba potong Hiburan &amp; makan di luar ${fmtRp(cutFun)} dan Makanan ${fmtRp(cutFood)}.
-      <br><button class="btn small" id="apply-suggestion" type="button">Terapkan saran ini</button></div>`;
-  } else {
-    slot.innerHTML = `<div class="callout"><strong>Bagus!</strong> Sisa ${fmtRp(sum.remaining)} sudah mencapai target tabungan 20% (${fmtRp(sum.saveTarget)}). Pertahankan ritme ini.</div>`;
-  }
-  const btn = document.getElementById('apply-suggestion');
-  if (btn) btn.addEventListener('click', applySavingSuggestion);
-}
-
-function wireCalculator() {
-  document.querySelectorAll('[data-income]').forEach((el) => {
-    el.addEventListener('input', () => {
-      const row = state.income.find((x) => x.id === el.dataset.income);
-      if (row) row.amount = Math.max(0, Number(el.value) || 0);
-      persist();
-      refreshCalcResults();
-    });
-  });
-  document.querySelectorAll('[data-expense]').forEach((el) => {
-    el.addEventListener('input', () => {
-      state.expenses[el.dataset.expense] = Math.max(0, Number(el.value) || 0);
-      persist();
-      refreshCalcResults();
-    });
-  });
-  const reset = document.getElementById('reset-budget');
-  if (reset) {
-    reset.addEventListener('click', () => {
-      state.income = DEFAULT_INCOME.map((x) => ({ ...x }));
-      state.expenses = { ...DEFAULT_EXPENSES };
-      persist();
-      showPage();
-    });
-  }
-  const apply = document.getElementById('apply-suggestion');
-  if (apply) apply.addEventListener('click', applySavingSuggestion);
-}
-
-function wireTracker() {
-  const filter = document.getElementById('filter-cat');
-  const body = document.getElementById('tx-body');
-  const drawRows = () => {
-    const chosen = filter ? filter.value : '';
-    const rows = [...state.transactions]
-      .sort((a, b) => b.date.localeCompare(a.date))
-      .filter((x) => !chosen || (chosen === '__income' ? x.type === 'masuk' : x.category === chosen));
-    body.innerHTML = rows.map((x) => {
-      const sign = x.type === 'masuk' ? '+' : '−';
-      const tone = x.type === 'masuk' ? 'good' : 'bad';
-      const label = x.category ? categoryName(x.category) : 'Pemasukan';
-      return `<tr><td>${x.date}</td><td>${x.desc}</td><td>${label}</td>
-        <td class="num ${tone}">${sign} ${fmtRp(x.amount)}</td>
-        <td><button class="btn small danger" data-del="${x.id}" type="button">Hapus</button></td></tr>`;
-    }).join('') || '<tr><td colspan="5">Tidak ada transaksi untuk filter ini.</td></tr>';
-  };
-  if (filter) filter.addEventListener('change', drawRows);
-  body.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-del]');
-    if (!btn) return;
-    state.transactions = state.transactions.filter((x) => x.id !== btn.dataset.del);
-    persist();
-    showPage();
-  });
-  const form = document.getElementById('tx-form');
-  form.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const err = document.getElementById('tx-error');
-    const amount = Number(document.getElementById('tx-amount').value);
-    const desc = document.getElementById('tx-desc').value.trim();
-    if (!desc || !Number.isFinite(amount) || amount <= 0) {
-      err.textContent = 'Isi keterangan dan jumlah lebih dari Rp 0.';
-      return;
-    }
-    const type = document.getElementById('tx-type').value;
-    state.transactions.push({
-      id: 'x' + Date.now().toString(36),
-      date: document.getElementById('tx-date').value || '2026-11-26',
-      desc,
-      category: type === 'masuk' ? null : document.getElementById('tx-cat').value,
-      type,
-      amount: Math.round(amount),
-    });
-    persist();
-    showPage();
-  });
-}
-
-function wireSavings() {
-  document.querySelectorAll('.add-save').forEach((form) => {
-    form.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const goal = state.goals.find((x) => x.id === form.dataset.goal);
-      const add = Number(form.querySelector('input[type="number"]').value);
-      if (!goal || !Number.isFinite(add) || add <= 0) return;
-      goal.saved = Math.min(goal.target, goal.saved + Math.round(add));
-      persist();
-      showPage();
-    });
-  });
-  const sim = document.getElementById('sim-monthly');
-  const out = document.getElementById('sim-result');
-  const updateSim = () => {
-    const monthly = Number(sim.value) || 0;
-    const left = 30000000 - 12500000;
-    if (monthly <= 0) {
-      out.textContent = 'Isi setoran per bulan lebih dari Rp 0 untuk melihat perkiraan.';
-      return;
-    }
-    const months = Math.ceil(left / monthly);
-    const eta = new Date(2026, 10 + months, 1).toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
-    out.innerHTML = `Dengan setoran <strong>${fmtRp(monthly)}/bulan</strong>, dana darurat penuh dalam <strong>${months} bulan</strong> — sekitar <strong>${eta}</strong>.`;
-  };
-  if (sim) {
-    sim.addEventListener('input', updateSim);
-    updateSim();
-  }
-}
-
-function wireTips() {
-  document.querySelectorAll('[data-tip]').forEach((box) => {
-    box.addEventListener('change', () => {
-      state.checkedTips = [...document.querySelectorAll('[data-tip]:checked')].map((x) => x.dataset.tip);
-      persist();
-      showPage();
-    });
-  });
-  const apply = document.getElementById('apply-tips');
-  if (apply) {
-    apply.addEventListener('click', () => {
-      const saveAmt = TIPS.filter((x) => state.checkedTips.includes(x.id)).reduce((s, x) => s + x.save, 0);
-      const msg = document.getElementById('tips-msg');
-      if (saveAmt <= 0) {
-        msg.textContent = 'Centang minimal satu tips dulu.';
-        return;
-      }
-      let rest = saveAmt;
-      const cutFun = Math.min(rest, state.expenses.hiburan);
-      state.expenses.hiburan -= cutFun;
-      rest -= cutFun;
-      state.expenses.makanan = Math.max(0, state.expenses.makanan - rest);
-      persist();
-      msg.textContent = `Hemat ${fmtRp(saveAmt)}/bulan diterapkan ke kalkulator — cek Dashboard.`;
-    });
-  }
-}
-
-function categoryName(id) {
-  return (CATEGORIES.find((c) => c.id === id) || {}).label || id;
-}
-
-window.addEventListener('hashchange', showPage);
-showPage();
+window.addEventListener('hashchange', () => tampilRute(ruteAktif()));
+tampilRute(ruteAktif());
