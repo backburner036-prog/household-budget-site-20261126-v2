@@ -67,8 +67,12 @@ function salinTerurut(dari: string, ke: string): void {
 function utama(): void {
   const gambar = periksaAwal();
 
-  rmSync(OUTPUT_DIR, { recursive: true, force: true });
+  // Hapus ISI OUTPUT_DIR per entri, bukan direktorinya sendiri:
+  // /output di grader adalah mount point — rm direktori itu gagal EBUSY.
   mkdirSync(OUTPUT_DIR, { recursive: true });
+  for (const nama of readdirSync(OUTPUT_DIR)) {
+    rmSync(join(OUTPUT_DIR, nama), { recursive: true, force: true });
+  }
   salinTerurut(join(ROOT, 'app'), join(OUTPUT_DIR, 'app'));
   salinTerurut(join(ROOT, 'screenshots'), join(OUTPUT_DIR, 'screenshots'));
 
